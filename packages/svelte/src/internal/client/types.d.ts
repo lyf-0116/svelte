@@ -184,13 +184,13 @@ export type Raf = {
 };
 
 export interface Task {
-	abort(): void;
+	abort(reason?: unknown): void;
 	promise: Promise<void>;
 }
 
 export type TaskCallback = (now: number) => boolean | void;
 
-export type TaskEntry = { c: TaskCallback; f: () => void };
+export type TaskEntry = { c: TaskCallback; f: (reason?: unknown) => void };
 
 export type ProxyStateObject<T = Record<string | symbol, any>> = T & {
 	[STATE_SYMBOL]: T;

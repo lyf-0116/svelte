@@ -13,7 +13,6 @@ function run_tasks() {
 
 	raf.tasks.forEach((task) => {
 		if (!task.c(now)) {
-			raf.tasks.delete(task);
 			task.f();
 		}
 	});
@@ -38,11 +37,24 @@ export function loop(callback) {
 	}
 
 	return {
-		promise: new Promise((fulfill) => {
-			raf.tasks.add((task = { c: callback, f: fulfill }));
+		promise: new Promise((fulfill, reject) => {
+			raf.tasks.add(
+				(task = {
+					c: callback,
+					f: (reason) => {
+						raf.tasks.delete(task);
+
+						if (reason === undefined) {
+							fulfill();
+						} else {
+							reject(reason);
+						}
+					}
+				})
+			);
 		}),
-		abort() {
-			raf.tasks.delete(task);
+		abort(reason = new DOMException('The task was aborted', 'AbortError')) {
+			task.f(reason);
 		}
 	};
 }

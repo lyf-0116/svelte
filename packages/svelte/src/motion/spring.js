@@ -4,12 +4,12 @@
 import { writable } from '../store/shared/index.js';
 import { loop } from '../internal/client/loop.js';
 import { raf } from '../internal/client/timing.js';
-import { is_date } from './utils.js';
+import { create_abort_error, is_date } from './utils.js';
 import { set, state } from '../internal/client/reactivity/sources.js';
 import { render_effect } from '../internal/client/reactivity/effects.js';
 import { tag } from '../internal/client/dev/tracing.js';
 import { get } from '../internal/client/runtime.js';
-import { deferred, noop } from '../internal/shared/utils.js';
+import { noop } from '../internal/shared/utils.js';
 import { DEV } from 'esm-env';
 
 /**
@@ -71,16 +71,13 @@ export function spring(value, opts = {}) {
 	/** @type {number} */
 	let last_time;
 	/** @type {Task | null} */
-	let task;
-	/** @type {object} */
-	let current_token;
+	let task = null;
 
 	let last_value = /** @type {T} */ (value);
 	let target_value = /** @type {T | undefined} */ (value);
 
 	let inv_mass = 1;
 	let inv_mass_recovery_rate = 0;
-	let cancel_task = false;
 	/**
 	 * @param {T} new_value
 	 * @param {SpringUpdateOptions} opts
@@ -88,9 +85,10 @@ export function spring(value, opts = {}) {
 	 */
 	function set(new_value, opts = {}) {
 		target_value = new_value;
-		const token = (current_token = {});
+		task?.abort(create_abort_error());
+		task = null;
+
 		if (value == null || opts.hard || (spring.stiffness >= 1 && spring.damping >= 1)) {
-			cancel_task = true; // cancel any running animation
 			last_time = raf.now();
 			last_value = new_value;
 			store.set((value = target_value));
@@ -100,44 +98,34 @@ export function spring(value, opts = {}) {
 			inv_mass_recovery_rate = 1 / (rate * 60);
 			inv_mass = 0; // infinite mass, unaffected by spring forces
 		}
-		if (!task) {
-			last_time = raf.now();
-			cancel_task = false;
-			task = loop((now) => {
-				if (cancel_task) {
-					cancel_task = false;
-					task = null;
-					return false;
-				}
-				inv_mass = Math.min(inv_mass + inv_mass_recovery_rate, 1);
+		last_time = raf.now();
+		task = loop((now) => {
+			inv_mass = Math.min(inv_mass + inv_mass_recovery_rate, 1);
 
-				// clamp elapsed time to 1/30th of a second, so that longer pauses
-				// (blocked thread or inactive tab) don't cause the spring to go haywire
-				const elapsed = Math.min(now - last_time, 1000 / 30);
+			// clamp elapsed time to 1/30th of a second, so that longer pauses
+			// (blocked thread or inactive tab) don't cause the spring to go haywire
+			const elapsed = Math.min(now - last_time, 1000 / 30);
 
-				/** @type {TickContext} */
-				const ctx = {
-					inv_mass,
-					opts: spring,
-					settled: true,
-					dt: (elapsed * 60) / 1000
-				};
-				// @ts-ignore
-				const next_value = tick_spring(ctx, last_value, value, target_value);
-				last_time = now;
-				last_value = /** @type {T} */ (value);
-				store.set((value = /** @type {T} */ (next_value)));
-				if (ctx.settled) {
-					task = null;
-				}
-				return !ctx.settled;
-			});
-		}
-		return new Promise((fulfil) => {
-			/** @type {Task} */ (task).promise.then(() => {
-				if (token === current_token) fulfil();
-			});
+			/** @type {TickContext} */
+			const ctx = {
+				inv_mass,
+				opts: spring,
+				settled: true,
+				dt: (elapsed * 60) / 1000
+			};
+			// @ts-ignore
+			const next_value = tick_spring(ctx, last_value, value, target_value);
+			last_time = now;
+			last_value = /** @type {T} */ (value);
+			store.set((value = /** @type {T} */ (next_value)));
+			if (ctx.settled) {
+				task = null;
+			}
+			return !ctx.settled;
 		});
+
+		task.promise.catch(noop);
+		return task.promise;
 	}
 	/** @type {SpringStore<T>} */
 	// @ts-expect-error - class-only properties are missing
@@ -185,9 +173,6 @@ export class Spring {
 
 	/** @type {import('../internal/client/types').Task | null} */
 	#task = null;
-
-	/** @type {ReturnType<typeof deferred> | null} */
-	#deferred = null;
 
 	/**
 	 * @param {T} value
@@ -296,11 +281,10 @@ export class Spring {
 	 * @param {SpringUpdateOptions} [options]
 	 */
 	set(value, options) {
-		this.#deferred?.reject(new Error('Aborted'));
+		this.#task?.abort(create_abort_error());
+		this.#task = null;
 
 		if (options?.instant || this.#current.v === undefined) {
-			this.#task?.abort();
-			this.#task = null;
 			set(this.#current, set(this.#target, value));
 			this.#last_value = value;
 			return Promise.resolve();
@@ -311,15 +295,9 @@ export class Spring {
 			this.#momentum = options.preserveMomentum;
 		}
 
-		var d = (this.#deferred = deferred());
-		d.promise.catch(noop);
-
-		this.#update(value).then(() => {
-			if (d !== this.#deferred) return;
-			d.resolve(undefined);
-		});
-
-		return d.promise;
+		const task = this.#update(value);
+		task.catch(noop);
+		return task;
 	}
 
 	get current() {

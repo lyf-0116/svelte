@@ -4,10 +4,11 @@ import { writable } from '../store/shared/index.js';
 import { raf } from '../internal/client/timing.js';
 import { loop } from '../internal/client/loop.js';
 import { linear } from '../easing/index.js';
-import { is_date } from './utils.js';
+import { create_abort_error, is_date } from './utils.js';
 import { set, state } from '../internal/client/reactivity/sources.js';
 import { tag } from '../internal/client/dev/tracing.js';
 import { get, render_effect } from 'svelte/internal/client';
+import { noop } from '../internal/shared/utils.js';
 import { DEV } from 'esm-env';
 
 /**
@@ -88,8 +89,8 @@ function get_interpolator(a, b) {
  */
 export function tweened(value, defaults = {}) {
 	const store = writable(value);
-	/** @type {Task} */
-	let task;
+	/** @type {Task | null} */
+	let task = null;
 	let target_value = value;
 	/**
 	 * @param {T} new_value
@@ -98,15 +99,14 @@ export function tweened(value, defaults = {}) {
 	function set(new_value, opts) {
 		target_value = new_value;
 
+		task?.abort(create_abort_error());
+		task = null;
+
 		if (value == null) {
 			store.set((value = new_value));
 			return Promise.resolve();
 		}
 
-		/** @type {Task | null} */
-		let previous_task = task;
-
-		let started = false;
 		let {
 			delay = 0,
 			duration = 400,
@@ -115,30 +115,19 @@ export function tweened(value, defaults = {}) {
 		} = { ...defaults, ...opts };
 
 		if (duration === 0) {
-			if (previous_task) {
-				previous_task.abort();
-				previous_task = null;
-			}
 			store.set((value = target_value));
 			return Promise.resolve();
 		}
 
 		const start = raf.now() + delay;
+		const prev = /** @type {T} */ (value);
 
 		/** @type {(t: number) => T} */
-		let fn;
+		let fn = interpolate(prev, new_value);
+		if (typeof duration === 'function') duration = duration(prev, new_value);
+
 		task = loop((now) => {
 			if (now < start) return true;
-			if (!started) {
-				fn = interpolate(/** @type {any} */ (value), new_value);
-				if (typeof duration === 'function')
-					duration = duration(/** @type {any} */ (value), new_value);
-				started = true;
-			}
-			if (previous_task) {
-				previous_task.abort();
-				previous_task = null;
-			}
 			const elapsed = now - start;
 			if (elapsed > /** @type {number} */ (duration)) {
 				store.set((value = new_value));
@@ -148,6 +137,8 @@ export function tweened(value, defaults = {}) {
 			store.set((value = fn(easing(elapsed / duration))));
 			return true;
 		});
+
+		task.promise.catch(noop);
 		return task.promise;
 	}
 	return {
@@ -238,6 +229,9 @@ export class Tween {
 	set(value, options) {
 		set(this.#target, value);
 
+		this.#task?.abort(create_abort_error());
+		this.#task = null;
+
 		let {
 			delay = 0,
 			duration = 400,
@@ -246,36 +240,20 @@ export class Tween {
 		} = { ...this.#defaults, ...options };
 
 		if (duration === 0) {
-			this.#task?.abort();
 			set(this.#current, value);
 			return Promise.resolve();
 		}
 
 		const start = raf.now() + delay;
+		const prev = this.#current.v;
 
 		/** @type {(t: number) => T} */
-		let fn;
-		let started = false;
-		let previous_task = this.#task;
+		let fn = interpolate(prev, value);
+		if (typeof duration === 'function') duration = duration(prev, value);
 
 		this.#task = loop((now) => {
 			if (now < start) {
 				return true;
-			}
-
-			if (!started) {
-				started = true;
-
-				const prev = this.#current.v;
-
-				fn = interpolate(prev, value);
-
-				if (typeof duration === 'function') {
-					duration = duration(prev, value);
-				}
-
-				previous_task?.abort();
-				previous_task = null;
 			}
 
 			const elapsed = now - start;
@@ -289,6 +267,7 @@ export class Tween {
 			return true;
 		});
 
+		this.#task.promise.catch(noop);
 		return this.#task.promise;
 	}
 
