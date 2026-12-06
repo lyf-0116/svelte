@@ -2,6 +2,7 @@ import { render_effect, effect_root } from '../internal/client/reactivity/effect
 import { flushSync } from '../index-client.js';
 import { assert, test } from 'vitest';
 import { SvelteURLSearchParams } from './url-search-params';
+import { SvelteURL } from './url.js';
 
 test('new URLSearchParams', () => {
 	const params = new SvelteURLSearchParams('a=b');
@@ -264,4 +265,66 @@ test('params.forEach is reactive', () => {
 	assert.deepEqual(log, ['foo=1', 'foo=2']);
 
 	cleanup();
+});
+
+test('a failed sync to the URL does not permanently stop later syncs', () => {
+	class ExplodingURL extends SvelteURL {
+		static should_throw = true;
+
+		get search() {
+			return super.search;
+		}
+
+		set search(value) {
+			if (ExplodingURL.should_throw) {
+				throw new Error('boom');
+			}
+			super.search = value;
+		}
+	}
+
+	const url = new ExplodingURL('https://svelte.dev/?q=1');
+
+	assert.throws(() => url.searchParams.append('x', 'y'), /boom/);
+
+	// the local mutation still happened, but the owning URL write was refused
+	assert.equal(url.searchParams.get('x'), 'y');
+	assert.equal(url.search, '?q=1');
+
+	ExplodingURL.should_throw = false;
+
+	// once writes succeed again, the params and the URL stay in sync
+	url.searchParams.set('q', '9');
+	assert.equal(url.searchParams.get('q'), '9');
+	assert.equal(url.search, '?q=9&x=y');
+});
+
+test('a throw while REPLACE rebuilds params resets the updating flag', () => {
+	const url = new SvelteURL('https://svelte.dev/?q=1');
+	const params = url.searchParams;
+
+	// force the next native append used by REPLACE's rebuild to throw, after
+	// `#updating` has already been set to true
+	const original_append = URLSearchParams.prototype.append;
+	let should_throw = true;
+	URLSearchParams.prototype.append = function (...args) {
+		if (should_throw) {
+			should_throw = false;
+			throw new Error('boom');
+		}
+		return original_append.apply(this, args);
+	};
+
+	try {
+		assert.throws(() => {
+			url.search = '?q=different';
+		}, /boom/);
+	} finally {
+		URLSearchParams.prototype.append = original_append;
+	}
+
+	// the flag must have been reset, so subsequent changes sync again
+	url.search = '?q=3';
+	assert.equal(url.search, '?q=3');
+	assert.equal(params.get('q'), '3');
 });

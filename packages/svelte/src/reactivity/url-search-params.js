@@ -46,10 +46,12 @@ export class SvelteURLSearchParams extends URLSearchParams {
 		if (!this.#url || this.#updating) return;
 		this.#updating = true;
 
-		const search = super.toString();
-		this.#url.search = search && `?${search}`;
-
-		this.#updating = false;
+		try {
+			const search = super.toString();
+			this.#url.search = search && `?${search}`;
+		} finally {
+			this.#updating = false;
+		}
 	}
 
 	/**
@@ -67,16 +69,19 @@ export class SvelteURLSearchParams extends URLSearchParams {
 
 		this.#updating = true;
 
-		for (const key of [...super.keys()]) {
-			super.delete(key);
-		}
+		try {
+			for (const key of [...super.keys()]) {
+				super.delete(key);
+			}
 
-		for (const [key, value] of params) {
-			super.append(key, value);
-		}
+			for (const [key, value] of params) {
+				super.append(key, value);
+			}
 
-		unchecked_increment(this.#version);
-		this.#updating = false;
+			unchecked_increment(this.#version);
+		} finally {
+			this.#updating = false;
+		}
 	}
 
 	/**

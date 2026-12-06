@@ -5,8 +5,11 @@ import {
 	state,
 	check_mutation,
 	unchecked_set,
-	unchecked_increment
+	unchecked_increment,
+	defer_eager_effects,
+	flush_deferred_eager_effects
 } from '../internal/client/reactivity/sources.js';
+import { eager_effects_used } from '../internal/client/reactivity/effects.js';
 import { label, tag } from '../internal/client/dev/tracing.js';
 import { get, update_version } from '../internal/client/runtime.js';
 
@@ -154,8 +157,13 @@ export class SvelteSet extends Set {
 
 		if (!super.has(value)) {
 			super.add(value);
+			// Eager effects must observe all of the set's sources changing together.
+			if (eager_effects_used) defer_eager_effects();
+
 			unchecked_set(this.#size, super.size);
 			unchecked_increment(this.#version);
+
+			if (eager_effects_used) flush_deferred_eager_effects();
 		}
 
 		return this;
@@ -170,14 +178,18 @@ export class SvelteSet extends Set {
 
 		var deleted = super.delete(value);
 
-		if (s !== undefined) {
-			sources.delete(value);
-			unchecked_set(s, false);
-		}
-
 		if (deleted) {
+			if (eager_effects_used) defer_eager_effects();
+
+			if (s !== undefined) {
+				sources.delete(value);
+				unchecked_set(s, false);
+			}
+
 			unchecked_set(this.#size, super.size);
 			unchecked_increment(this.#version);
+
+			if (eager_effects_used) flush_deferred_eager_effects();
 		}
 
 		return deleted;
@@ -192,6 +204,7 @@ export class SvelteSet extends Set {
 		// Clear first, so we get nice console.log outputs with $inspect
 		super.clear();
 		var sources = this.#sources;
+		if (eager_effects_used) defer_eager_effects();
 
 		for (var s of sources.values()) {
 			unchecked_set(s, false);
@@ -200,6 +213,7 @@ export class SvelteSet extends Set {
 		sources.clear();
 		unchecked_set(this.#size, 0);
 		unchecked_increment(this.#version);
+		if (eager_effects_used) flush_deferred_eager_effects();
 	}
 
 	keys() {
